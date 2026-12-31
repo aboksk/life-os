@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/.next
+packages/db/src/generated
+.env
+.env.*
+.git
+.pgdata
+test-results
+playwright-report
+.claude

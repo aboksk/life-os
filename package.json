@@ -1,0 +1,40 @@
+{
+  "name": "lifeos",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "db:local": "node scripts/pg-local.mjs start",
+    "db:local:stop": "node scripts/pg-local.mjs stop",
+    "db:up": "docker compose up -d --wait db",
+    "db:migrate": "npm run migrate -w @lifeos/db",
+    "db:seed": "npm run build:libs && npm run build -w @lifeos/api && npm run seed -w @lifeos/api",
+    "build:libs": "npm run build -w @lifeos/core && npm run build -w @lifeos/db",
+    "build": "npm run build:libs && npm run build -w @lifeos/api && npm run build -w @lifeos/web",
+    "dev": "npm run build:libs && npm run build -w @lifeos/api && concurrently -k -n api,worker,web -c blue,yellow,green \"npm run dev -w @lifeos/api\" \"npm run dev:worker -w @lifeos/api\" \"npm run dev -w @lifeos/web\"",
+    "start": "concurrently -k -n api,worker,web -c blue,yellow,green \"npm start -w @lifeos/api\" \"npm run start:worker -w @lifeos/api\" \"npm start -w @lifeos/web\"",
+    "test": "npm run build:libs && npm test -w @lifeos/core && npm test -w @lifeos/api",
+    "test:e2e": "playwright test",
+    "docs:api": "npm run build:libs && npm run build -w @lifeos/api && npm run openapi -w @lifeos/api",
+    "typecheck": "npm run build:libs && npm run typecheck -w @lifeos/api && npm run typecheck -w @lifeos/web",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
+    "concurrently": "^9.2.5",
+    "eslint": "^10.17.0",
+    "eslint-config-next": "^16.5.3",
+    "typescript": "5.9",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^4.1.12"
+  }
+}

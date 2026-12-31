@@ -1,0 +1,481 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Priority {
+  low
+  medium
+  high
+}
+
+enum ScheduleType {
+  daily
+  weekdays
+  interval
+  custom
+  weekly_quota
+  monthly_quota
+}
+
+enum LogStatus {
+  completed
+  skipped
+  postponed
+}
+
+enum TaskStatus {
+  open
+  completed
+  cancelled
+}
+
+enum GoalStatus {
+  active
+  completed
+  paused
+}
+
+enum Channel {
+  in_app
+  web_push
+  telegram
+  whatsapp
+}
+
+enum NotificationStatus {
+  pending
+  sending
+  sent
+  failed
+  suppressed
+  cancelled
+  /// Процесс упал во время отправки: дошло или нет, неизвестно. Не повторяем.
+  unknown
+}
+
+enum PlanStatus {
+  draft
+  approved
+  rejected
+}
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String    @unique
+  passwordHash  String    @map("password_hash")
+  name          String    @default("")
+  onboardedAt   DateTime? @map("onboarded_at") @db.Timestamptz
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  settings      UserSettings?
+  notifications NotificationPreferences?
+  sessions      Session[]
+  categories    Category[]
+  habits        Habit[]
+  logs          HabitLog[]
+  tasks         Task[]
+  goals         Goal[]
+  outbox        Notification[]
+  channels      UserChannel[]
+  linkCodes     ChannelLinkCode[]
+  push          PushSubscription[]
+  plans         AiPlan[]
+  conversations AiConversation[]
+  aiRequests    AiRequest[]
+  summaries     AiRecommendation[]
+
+  @@map("users")
+}
+
+model UserSettings {
+  userId        String  @id @map("user_id") @db.Uuid
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  locale        String  @default("ru")
+  theme         String  @default("system")
+  timezone      String  @default("UTC")
+  weekStart     Int     @default(1) @map("week_start")
+  rolloverHour  Int     @default(0) @map("rollover_hour")
+  workStart     String? @map("work_start")
+  workEnd       String? @map("work_end")
+  minutesPerDay Int     @default(60) @map("minutes_per_day")
+  aiEnabled     Boolean @default(true) @map("ai_enabled")
+
+  @@map("user_settings")
+}
+
+model NotificationPreferences {
+  userId          String  @id @map("user_id") @db.Uuid
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled         Boolean @default(true)
+  channel         Channel @default(in_app)
+  quietStart      String? @default("22:30") @map("quiet_start")
+  quietEnd        String? @default("07:30") @map("quiet_end")
+  morningTime     String? @default("08:30") @map("morning_time")
+  eveningTime     String? @default("21:00") @map("evening_time")
+  weeklyReport    Boolean @default(true) @map("weekly_report")
+  motivational    Boolean @default(true)
+  followUps       Boolean @default(false) @map("follow_ups")
+  followUpMinutes Int     @default(60) @map("follow_up_minutes")
+  dailyLimit      Int     @default(6) @map("daily_limit")
+
+  @@map("notification_preferences")
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique @map("token_hash")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Category {
+  id     String  @id @default(uuid()) @db.Uuid
+  userId String  @map("user_id") @db.Uuid
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name   String
+  color  String  @default("grey")
+  habits Habit[]
+  tasks  Task[]
+  goals  Goal[]
+
+  @@unique([userId, name])
+  @@map("categories")
+}
+
+model Habit {
+  id            String           @id @default(uuid()) @db.Uuid
+  userId        String           @map("user_id") @db.Uuid
+  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId    String?          @map("category_id") @db.Uuid
+  category      Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  title         String
+  description   String           @default("")
+  notes         String           @default("")
+  icon          String           @default("")
+  priority      Priority         @default(medium)
+  isMandatory   Boolean          @default(true) @map("is_mandatory")
+  targetMinutes Int?             @map("target_minutes")
+  preferredTime String?          @map("preferred_time")
+  reminderTime  String?          @map("reminder_time")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  deletedAt     DateTime?        @map("deleted_at") @db.Timestamptz
+  schedules     HabitSchedule[]
+  pauses        HabitPause[]
+  logs          HabitLog[]
+  milestones    MilestoneHabit[]
+  notifications Notification[]
+
+  @@index([userId, deletedAt])
+  @@map("habits")
+}
+
+/// Версия расписания. Прошлые версии не меняются, поэтому история не переписывается.
+model HabitSchedule {
+  id            String       @id @default(uuid()) @db.Uuid
+  habitId       String       @map("habit_id") @db.Uuid
+  habit         Habit        @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  type          ScheduleType
+  weekdays      Int[]
+  quota         Int?
+  intervalDays  Int?         @map("interval_days")
+  anchorDate    DateTime     @map("anchor_date") @db.Date
+  customRule    Json?        @map("custom_rule")
+  graceDays     Int          @default(0) @map("grace_days")
+  weekStart     Int          @default(1) @map("week_start")
+  /// Живёт в версии, чтобы смена обязательности не переписывала прошлые проценты.
+  isMandatory   Boolean      @default(true) @map("is_mandatory")
+  effectiveFrom DateTime     @map("effective_from") @db.Date
+  effectiveTo   DateTime?    @map("effective_to") @db.Date
+
+  @@index([habitId, effectiveFrom])
+  @@map("habit_schedules")
+}
+
+model HabitPause {
+  id       String    @id @default(uuid()) @db.Uuid
+  habitId  String    @map("habit_id") @db.Uuid
+  habit    Habit     @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  fromDate DateTime  @map("from_date") @db.Date
+  toDate   DateTime? @map("to_date") @db.Date
+
+  @@index([habitId])
+  @@map("habit_pauses")
+}
+
+/// Факт с копией данных привычки на момент отметки.
+model HabitLog {
+  id             String       @id @default(uuid()) @db.Uuid
+  userId         String       @map("user_id") @db.Uuid
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  habitId        String       @map("habit_id") @db.Uuid
+  habit          Habit        @relation(fields: [habitId], references: [id], onDelete: NoAction)
+  occurrenceDate DateTime     @map("occurrence_date") @db.Date
+  status         LogStatus
+  postponedTo    DateTime?    @map("postponed_to") @db.Date
+  minutes        Int?
+  note           String       @default("")
+  timezone       String
+  recordedAt     DateTime     @default(now()) @map("recorded_at") @db.Timestamptz
+  habitTitle     String       @map("habit_title")
+  categoryName   String?      @map("category_name")
+  scheduleType   ScheduleType @map("schedule_type")
+  isMandatory    Boolean      @map("is_mandatory")
+  targetMinutes  Int?         @map("target_minutes")
+
+  @@unique([habitId, occurrenceDate])
+  @@index([userId, occurrenceDate])
+  @@map("habit_logs")
+}
+
+model Task {
+  id              String          @id @default(uuid()) @db.Uuid
+  userId          String          @map("user_id") @db.Uuid
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId      String?         @map("category_id") @db.Uuid
+  category        Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  title           String
+  description     String          @default("")
+  priority        Priority        @default(medium)
+  status          TaskStatus      @default(open)
+  dueDate         DateTime?       @map("due_date") @db.Date
+  /// Первый срок: переносы не делают задачу «выполненной вовремя».
+  originalDueDate DateTime?       @map("original_due_date") @db.Date
+  dueTime         String?         @map("due_time")
+  estimateMinutes Int?            @map("estimate_minutes")
+  remindAt        String?         @map("remind_at")
+  completedOn     DateTime?       @map("completed_on") @db.Date
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  deletedAt       DateTime?       @map("deleted_at") @db.Timestamptz
+  milestones      MilestoneTask[]
+  notifications   Notification[]
+
+  @@index([userId, status, dueDate])
+  @@map("tasks")
+}
+
+model Goal {
+  id          String      @id @default(uuid()) @db.Uuid
+  userId      String      @map("user_id") @db.Uuid
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId  String?     @map("category_id") @db.Uuid
+  category    Category?   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  title       String
+  description String      @default("")
+  outcome     String      @default("")
+  motivation  String      @default("")
+  priority    Priority    @default(medium)
+  status      GoalStatus  @default(active)
+  targetDate  DateTime?   @map("target_date") @db.Date
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  milestones  Milestone[]
+  plans       AiPlan[]
+
+  @@index([userId, status])
+  @@map("goals")
+}
+
+model Milestone {
+  id             String           @id @default(uuid()) @db.Uuid
+  goalId         String           @map("goal_id") @db.Uuid
+  goal           Goal             @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  title          String
+  description    String           @default("")
+  notes          String           @default("")
+  position       Int
+  deadline       DateTime?        @db.Date
+  manualProgress Int              @default(0) @map("manual_progress")
+  completedAt    DateTime?        @map("completed_at") @db.Timestamptz
+  tasks          MilestoneTask[]
+  habits         MilestoneHabit[]
+
+  @@index([goalId, position])
+  @@map("milestones")
+}
+
+model MilestoneTask {
+  milestoneId String    @map("milestone_id") @db.Uuid
+  taskId      String    @map("task_id") @db.Uuid
+  milestone   Milestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([milestoneId, taskId])
+  @@index([taskId])
+  @@map("milestone_tasks")
+}
+
+model MilestoneHabit {
+  milestoneId String    @map("milestone_id") @db.Uuid
+  habitId     String    @map("habit_id") @db.Uuid
+  targetCount Int       @map("target_count")
+  countFrom   DateTime  @map("count_from") @db.Date
+  milestone   Milestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  habit       Habit     @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@id([milestoneId, habitId])
+  @@index([habitId])
+  @@map("milestone_habits")
+}
+
+/// Очередь и журнал. dedupeKey не даёт создать одно напоминание дважды.
+model Notification {
+  id             String             @id @default(uuid()) @db.Uuid
+  userId         String             @map("user_id") @db.Uuid
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind           String
+  habitId        String?            @map("habit_id") @db.Uuid
+  habit          Habit?             @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  taskId         String?            @map("task_id") @db.Uuid
+  task           Task?              @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  occurrenceDate DateTime           @map("occurrence_date") @db.Date
+  channel        Channel
+  status         NotificationStatus @default(pending)
+  scheduledAt    DateTime           @map("scheduled_at") @db.Timestamptz
+  leaseUntil     DateTime?          @map("lease_until") @db.Timestamptz
+  attemptCount   Int                @default(0) @map("attempt_count")
+  dedupeKey      String             @unique @map("dedupe_key")
+  title          String             @default("")
+  body           String             @default("")
+  url            String             @default("/")
+  reason         String?
+  sentAt         DateTime?          @map("sent_at") @db.Timestamptz
+  readAt         DateTime?          @map("read_at") @db.Timestamptz
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  attempts       DeliveryAttempt[]
+
+  @@index([userId, channel, status, sentAt])
+  @@map("notifications")
+}
+
+model DeliveryAttempt {
+  id             String       @id @default(uuid()) @db.Uuid
+  notificationId String       @map("notification_id") @db.Uuid
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  attemptNo      Int          @map("attempt_no")
+  outcome        String
+  providerId     String?      @map("provider_id")
+  error          String?
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([notificationId, attemptNo])
+  @@index([providerId])
+  @@map("delivery_attempts")
+}
+
+model UserChannel {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   Channel
+  address   String
+  /// Согласие: человек сам написал боту или номеру со своим кодом.
+  optedInAt DateTime @default(now()) @map("opted_in_at") @db.Timestamptz
+
+  @@unique([userId, channel])
+  @@unique([channel, address])
+  @@map("user_channels")
+}
+
+model ChannelLinkCode {
+  codeHash  String   @id @map("code_hash")
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   Channel
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+
+  @@map("channel_link_codes")
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+model AiPlan {
+  id         String     @id @default(uuid()) @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Заполнено, если это корректировка существующей цели.
+  goalId     String?    @map("goal_id") @db.Uuid
+  goal       Goal?      @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  status     PlanStatus @default(draft)
+  request    Json
+  payload    Json
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  approvedAt DateTime?  @map("approved_at") @db.Timestamptz
+
+  @@index([userId, status])
+  @@map("ai_plans")
+}
+
+model AiConversation {
+  id        String      @id @default(uuid()) @db.Uuid
+  userId    String      @map("user_id") @db.Uuid
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  messages  AiMessage[]
+
+  @@index([userId, createdAt])
+  @@map("ai_conversations")
+}
+
+model AiMessage {
+  id             String         @id @default(uuid()) @db.Uuid
+  conversationId String         @map("conversation_id") @db.Uuid
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String
+  proposals      Json?
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([conversationId, createdAt])
+  @@map("ai_messages")
+}
+
+model AiRecommendation {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        String
+  periodStart DateTime @map("period_start") @db.Date
+  content     String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([userId, kind, periodStart])
+  @@map("ai_recommendations")
+}
+
+/// Для дневного лимита и учёта токенов.
+model AiRequest {
+  id           String   @id @default(uuid()) @db.Uuid
+  /// Пусто после удаления аккаунта: расход остаётся в общем лимите сервера.
+  userId       String?  @map("user_id") @db.Uuid
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  kind         String
+  model        String
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("ai_requests")
+}
